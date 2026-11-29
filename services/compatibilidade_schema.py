@@ -1,6 +1,35 @@
 from sqlalchemy.exc import SQLAlchemyError
 
 
+def adicionar_classificacao_arquivos_comprovante(conexao):
+    """Adiciona classificacao fail-closed sem alterar dados/arquivos legados."""
+    from sqlalchemy import inspect, text
+
+    inspetor = inspect(conexao)
+    tabela = "arquivo_comprovante_viagem"
+    if not inspetor.has_table(tabela):
+        return
+
+    colunas = {coluna["name"] for coluna in inspetor.get_columns(tabela)}
+    if "tipo_arquivo" not in colunas:
+        conexao.exec_driver_sql(
+            f"ALTER TABLE {tabela} ADD COLUMN tipo_arquivo VARCHAR(30)"
+        )
+    if "visibilidade" not in colunas:
+        conexao.exec_driver_sql(
+            f"ALTER TABLE {tabela} ADD COLUMN visibilidade VARCHAR(20)"
+        )
+
+    conexao.execute(text(
+        f"UPDATE {tabela} SET tipo_arquivo = 'LEGADO' "
+        "WHERE tipo_arquivo IS NULL"
+    ))
+    conexao.execute(text(
+        f"UPDATE {tabela} SET visibilidade = 'INTERNO' "
+        "WHERE visibilidade IS NULL"
+    ))
+
+
 class _CursorCompat:
     """Keep DB-API style fetches while executing through SQLAlchemy."""
 

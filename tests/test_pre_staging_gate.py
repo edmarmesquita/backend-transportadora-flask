@@ -1531,6 +1531,8 @@ class PreStagingGateTest(unittest.TestCase):
             200,
         )
         upload = {"arquivo": (io.BytesIO(b"%PDF-1.7 gate"), "gate.pdf", "application/pdf")}
+        upload["tipo_arquivo"] = "POD_ENTREGA"
+        upload["visibilidade"] = "CLIENTE"
         self.assert_status(
             self.client.post(
                 f"/api/admin/viagens/{viagem_id}/comprovante/arquivo",
@@ -1551,6 +1553,11 @@ class PreStagingGateTest(unittest.TestCase):
         with self.app.app_context():
             carga = self.db.session.get(self.Rastreamento, carga_id)
             viagem = self.db.session.get(self.Viagem, viagem_id)
+            arquivo_generico = self.ArquivoComprovanteViagem.query.filter_by(
+                viagem_id=viagem_id
+            ).one()
+            self.assertEqual(arquivo_generico.tipo_arquivo, "OPERACIONAL")
+            self.assertEqual(arquivo_generico.visibilidade, "INTERNO")
             self.assertEqual(carga.status, "Entregue")
             self.assertEqual(viagem.status, "Entregue")
             actions = [log.acao for log in self.LogAcao.query.all()]
@@ -1930,7 +1937,17 @@ class PreStagingGateTest(unittest.TestCase):
                 perfil="motorista",
                 ativo=True,
             )
-            self.db.session.add_all([usuario_motorista, usuario_outro])
+            usuario_operador = self.UsuarioSistema(
+                nome="Operador Comprovante UTC",
+                usuario="operador-comprovante-utc",
+                email="operador-comprovante-utc@example.invalid",
+                senha="hash-operador",
+                perfil="operador",
+                ativo=True,
+            )
+            self.db.session.add_all([
+                usuario_motorista, usuario_outro, usuario_operador
+            ])
             self.db.session.flush()
             motorista = self.Motorista(
                 nome=usuario_motorista.nome,
@@ -1989,7 +2006,13 @@ class PreStagingGateTest(unittest.TestCase):
             token_outro = type(self).create_access_token(
                 identity=str(usuario_outro.id)
             )
+            token_operador = type(self).create_access_token(
+                identity=str(usuario_operador.id)
+            )
 
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
+        comprovante_path = self.upload_dir / "comprovante.pdf"
+        comprovante_path.write_bytes(b"comprovante operacional isolado")
         resposta = self.client.get(
             f"/api/motorista/minhas-viagens/{viagem_id}/comprovantes/arquivos",
             headers=self.auth(token_motorista),
@@ -2005,6 +2028,18 @@ class PreStagingGateTest(unittest.TestCase):
             arquivos["comprovante.pdf"]["download_endpoint"],
             f"/api/comprovantes/arquivos/{arquivos['comprovante.pdf']['id']}/download",
         )
+        for token_autorizado in (self.admin_token, token_operador, token_motorista):
+            download = self.client.get(
+                arquivos["comprovante.pdf"]["download_endpoint"],
+                headers=self.auth(token_autorizado),
+            )
+            self.assert_status(download, 200)
+            download.close()
+        download_outro_motorista = self.client.get(
+            arquivos["comprovante.pdf"]["download_endpoint"],
+            headers=self.auth(token_outro),
+        )
+        self.assertEqual(download_outro_motorista.status_code, 403)
 
         resposta_comprovante = self.client.get(
             f"/api/motorista/minhas-viagens/{viagem_id}/comprovante",
@@ -2269,6 +2304,8 @@ class PreStagingGateTest(unittest.TestCase):
             arquivo_b = self.ArquivoComprovanteViagem(
                 viagem_id=viagem_b.id,
                 nome_arquivo="cliente-b-comprovante.pdf",
+                tipo_arquivo="POD_ENTREGA",
+                visibilidade="CLIENTE",
             )
             self.db.session.add(arquivo_b)
             self.db.session.commit()
@@ -2334,6 +2371,214 @@ class PreStagingGateTest(unittest.TestCase):
             download_permitido.close()
         finally:
             arquivo_path.unlink(missing_ok=True)
+
+    def test_cliente_comprovantes_filtram_tipo_visibilidade_e_legados(self):
+        with self.app.app_context():
+            clientes = [
+                self.Cliente(razao_social=f"Cliente classe {indice}")
+                for indice in ("A", "B")
+            ]
+            usuarios = [
+                self.UsuarioSistema(
+                    nome=f"Cliente classe {indice}",
+                    usuario=f"cliente-classe-{indice.lower()}",
+                    email=f"cliente-classe-{indice.lower()}@example.invalid",
+                    senha="hash-cliente",
+                    perfil="cliente",
+                    ativo=True,
+                )
+                for indice in ("A", "B")
+            ]
+            self.db.session.add_all([*clientes, *usuarios])
+            self.db.session.flush()
+            self.db.session.add_all([
+                self.ClienteUsuario(
+                    cliente_id=cliente.id,
+                    usuario_sistema_id=usuario.id,
+                    nome=usuario.nome,
+                    empresa=cliente.razao_social,
+                    email=usuario.email,
+                    senha="hash-cliente",
+                    ativo=True,
+                )
+                for cliente, usuario in zip(clientes, usuarios)
+            ])
+            cargas = [
+                self.Rastreamento(
+                    codigo=f"CLASSIFICACAO-{indice}",
+                    cliente=cliente.razao_social,
+                    cliente_id=cliente.id,
+                    status="Em trânsito",
+                    local_atual="Origem",
+                    destino="Destino",
+                )
+                for indice, cliente in zip(("A", "B"), clientes)
+            ]
+            self.db.session.add_all(cargas)
+            self.db.session.flush()
+            viagens = [
+                self.Viagem(
+                    rastreamento_id=carga.id,
+                    origem="Origem",
+                    destino="Destino",
+                    status="Em trânsito",
+                )
+                for carga in cargas
+            ]
+            self.db.session.add_all(viagens)
+            self.db.session.flush()
+            especificacoes = [
+                ("pod-cliente.png", viagens[0], "POD_ENTREGA", "CLIENTE"),
+                ("operacional.pdf", viagens[0], "OPERACIONAL", "INTERNO"),
+                ("legado.pdf", viagens[0], "LEGADO", "INTERNO"),
+                ("tipo-nulo.pdf", viagens[0], None, "CLIENTE"),
+                ("visibilidade-nula.pdf", viagens[0], "POD_ENTREGA", None),
+                ("tipo-desconhecido.pdf", viagens[0], "POD_PRIVADO", "CLIENTE"),
+                ("visibilidade-desconhecida.pdf", viagens[0], "POD_ENTREGA", "PUBLICO"),
+                ("pod-cliente-b.png", viagens[1], "POD_ENTREGA", "CLIENTE"),
+            ]
+            arquivos = [
+                self.ArquivoComprovanteViagem(
+                    viagem_id=viagem.id,
+                    nome_arquivo=nome,
+                    tipo_arquivo=tipo,
+                    visibilidade=visibilidade,
+                )
+                for nome, viagem, tipo, visibilidade in especificacoes
+            ]
+            arquivo_sem_fisico = self.ArquivoComprovanteViagem(
+                viagem_id=viagens[0].id,
+                nome_arquivo="arquivo-fisico-ausente.pdf",
+                tipo_arquivo="POD_ENTREGA",
+                visibilidade="CLIENTE",
+            )
+            self.db.session.add(arquivo_sem_fisico)
+            self.db.session.add_all(arquivos)
+            self.db.session.commit()
+            ids_por_nome = {arquivo.nome_arquivo: arquivo.id for arquivo in arquivos}
+            id_arquivo_sem_fisico = arquivo_sem_fisico.id
+            carga_a_id = cargas[0].id
+            token_a, token_b = [
+                type(self).create_access_token(identity=str(usuario.id))
+                for usuario in usuarios
+            ]
+            status_antes = [viagem.status for viagem in viagens]
+            eventos_antes = self.HistoricoRastreamento.query.count()
+            historicos_antes = self.HistoricoViagem.query.count()
+
+        self.upload_dir.mkdir(parents=True, exist_ok=True)
+        for nome, _, _, _ in especificacoes:
+            (self.upload_dir / nome).write_bytes(b"arquivo de teste isolado")
+
+        listado = self.client.get(
+            f"/api/cliente/minhas-cargas/{carga_a_id}/comprovantes",
+            headers=self.auth(token_a),
+        )
+        self.assert_status(listado, 200)
+        self.assertEqual(
+            sorted(item["nome_arquivo"] for item in listado.get_json()["arquivos"]),
+            ["arquivo-fisico-ausente.pdf", "pod-cliente.png"],
+        )
+
+        permitido = self.client.get(
+            f"/api/comprovantes/arquivos/{ids_por_nome['pod-cliente.png']}/download",
+            headers=self.auth(token_a),
+        )
+        self.assert_status(permitido, 200)
+        permitido.close()
+        self.assertEqual(
+            self.client.get(
+                "/api/comprovantes/arquivos/2147483647/download",
+                headers=self.auth(token_a),
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                f"/api/comprovantes/arquivos/{id_arquivo_sem_fisico}/download",
+                headers=self.auth(token_a),
+            ).status_code,
+            404,
+        )
+        for nome in (
+            "operacional.pdf",
+            "legado.pdf",
+            "tipo-nulo.pdf",
+            "visibilidade-nula.pdf",
+            "tipo-desconhecido.pdf",
+            "visibilidade-desconhecida.pdf",
+            "pod-cliente-b.png",
+        ):
+            with self.subTest(arquivo=nome):
+                negado = self.client.get(
+                    f"/api/comprovantes/arquivos/{ids_por_nome[nome]}/download",
+                    headers=self.auth(token_a),
+                )
+                self.assertEqual(negado.status_code, 403)
+
+        with self.app.app_context():
+            self.assertEqual(
+                [self.db.session.get(self.Viagem, viagem.id).status for viagem in viagens],
+                status_antes,
+            )
+            self.assertEqual(self.HistoricoRastreamento.query.count(), eventos_antes)
+            self.assertEqual(self.HistoricoViagem.query.count(), historicos_antes)
+
+    def test_upload_generico_motorista_permanece_interno(self):
+        with self.app.app_context():
+            usuario = self.UsuarioSistema(
+                nome="Motorista upload classificação",
+                usuario="motorista-upload-classificacao",
+                email="motorista-upload-classificacao@example.invalid",
+                senha="hash-motorista",
+                perfil="motorista",
+                ativo=True,
+            )
+            self.db.session.add(usuario)
+            self.db.session.flush()
+            motorista = self.Motorista(
+                nome=usuario.nome,
+                usuario_sistema_id=usuario.id,
+                status="Ativo",
+            )
+            carga = self.Rastreamento(
+                codigo="UPLOAD-MOTORISTA-CLASSIFICACAO",
+                cliente="Cliente upload",
+                status="Em trânsito",
+                local_atual="Origem",
+                destino="Destino",
+            )
+            self.db.session.add_all([motorista, carga])
+            self.db.session.flush()
+            viagem = self.Viagem(
+                rastreamento_id=carga.id,
+                motorista_id=motorista.id,
+                origem="Origem",
+                destino="Destino",
+                status="Em trânsito",
+            )
+            self.db.session.add(viagem)
+            self.db.session.commit()
+            viagem_id = viagem.id
+            token = type(self).create_access_token(identity=str(usuario.id))
+
+        resposta = self.client.post(
+            f"/api/motorista/minhas-viagens/{viagem_id}/comprovante/arquivo",
+            data={
+                "arquivo": (io.BytesIO(b"%PDF-1.7 motorista"), "motorista.pdf", "application/pdf"),
+                "tipo_arquivo": "POD_ENTREGA",
+                "visibilidade": "CLIENTE",
+            },
+            content_type="multipart/form-data",
+            headers=self.auth(token),
+        )
+        self.assert_status(resposta, 201)
+        with self.app.app_context():
+            arquivo = self.ArquivoComprovanteViagem.query.filter_by(
+                viagem_id=viagem_id
+            ).one()
+            self.assertEqual(arquivo.tipo_arquivo, "OPERACIONAL")
+            self.assertEqual(arquivo.visibilidade, "INTERNO")
 
     def test_dynamic_idor_and_inactive_user(self):
         with self.app.app_context():

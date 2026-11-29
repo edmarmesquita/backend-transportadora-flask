@@ -528,7 +528,9 @@ def api_upload_arquivo_comprovante_motorista(id):
 
         registro = ArquivoComprovanteViagem(
             viagem_id=viagem.id,
-            nome_arquivo=nome_final
+            nome_arquivo=nome_final,
+            tipo_arquivo=ArquivoComprovanteViagem.TIPO_OPERACIONAL,
+            visibilidade=ArquivoComprovanteViagem.VISIBILIDADE_INTERNO,
         )
 
         historico = HistoricoViagem(

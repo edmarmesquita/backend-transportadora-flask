@@ -7,6 +7,7 @@ from extensions import db
 from models.comprovantes import ArquivoComprovanteViagem
 from models.usuarios import UsuarioSistema
 from services.autorizacao_comprovantes import (
+    arquivo_pod_visivel_cliente,
     cliente_pode_acessar_viagem,
     motorista_pode_acessar_viagem,
 )
@@ -42,9 +43,9 @@ def api_download_arquivo_comprovante(arquivo_id):
             arquivo.viagem
         )
     elif perfil == "cliente":
-        autorizado = cliente_pode_acessar_viagem(
-            usuario,
-            arquivo.viagem
+        autorizado = (
+            arquivo_pod_visivel_cliente(arquivo)
+            and cliente_pode_acessar_viagem(usuario, arquivo.viagem)
         )
     else:
         autorizado = False

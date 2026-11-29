@@ -2,6 +2,15 @@ from models.clientes import ClienteUsuario
 from models.recursos import Motorista
 
 
+def arquivo_pod_visivel_cliente(arquivo):
+    """Only an explicitly classified POD is eligible for client access."""
+    return bool(
+        arquivo
+        and arquivo.tipo_arquivo == "POD_ENTREGA"
+        and arquivo.visibilidade == "CLIENTE"
+    )
+
+
 def obter_cliente_usuario(usuario_sistema):
     cliente_usuario = ClienteUsuario.query.filter_by(
         usuario_sistema_id=usuario_sistema.id,

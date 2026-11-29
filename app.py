@@ -236,7 +236,8 @@ from models.localizacoes import LocalizacaoMotorista, LocalizacaoViagem
 from models.avisos import AvisoChegada
 from services.compatibilidade_schema import (
     adicionar_colunas_auditoria,
-    adicionar_colunas_operacionais
+    adicionar_colunas_operacionais,
+    adicionar_classificacao_arquivos_comprovante,
 )
 from routes.public import public_bp
 from routes.auth import auth_bp
@@ -275,13 +276,25 @@ app.register_blueprint(configuracao_transportadora_bp)
 with app.app_context():
     db.create_all()
 
-    with db.engine.begin() as conexao:
-        if USAR_COMPATIBILIDADE_SCHEMA_SQLITE:
-            adicionar_colunas_operacionais(conexao)
-            adicionar_colunas_auditoria(conexao)
-        else:
+    if USAR_COMPATIBILIDADE_SCHEMA_SQLITE:
+        # Bound the wait for other SQLite writers, then acquire a write
+        # reservation before any compatibility routine inspects or alters schema.
+        with db.engine.connect() as conexao:
+            try:
+                conexao.exec_driver_sql("PRAGMA busy_timeout = 5000")
+                conexao.exec_driver_sql("BEGIN IMMEDIATE")
+                adicionar_colunas_operacionais(conexao)
+                adicionar_colunas_auditoria(conexao)
+                adicionar_classificacao_arquivos_comprovante(conexao)
+                conexao.commit()
+            except Exception:
+                conexao.rollback()
+                raise
+    else:
+        with db.engine.begin() as conexao:
             from services.compatibilidade_schema import adicionar_tipo_evento_banco_existente
             adicionar_tipo_evento_banco_existente(conexao)
+            adicionar_classificacao_arquivos_comprovante(conexao)
 
     admin_padrao = UsuarioSistema.query.filter_by(
         perfil="administrador",

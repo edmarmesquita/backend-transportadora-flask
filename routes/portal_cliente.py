@@ -442,7 +442,9 @@ def api_comprovantes_carga_cliente(carga_id):
     ).all()
 
     arquivos = ArquivoComprovanteViagem.query.filter_by(
-        viagem_id=viagem.id
+        viagem_id=viagem.id,
+        tipo_arquivo="POD_ENTREGA",
+        visibilidade="CLIENTE",
     ).order_by(
         ArquivoComprovanteViagem.data_upload.desc()
     ).all()
