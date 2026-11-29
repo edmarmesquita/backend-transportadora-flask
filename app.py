@@ -18,6 +18,7 @@ from config import (
     CORS_ALLOW_HEADERS,
     CORS_METHODS,
     CORS_RESOURCES,
+    DB_PATH,
     FLASK_DEBUG,
     APP_ENV,
     TRUSTED_PROXY_HOPS,
@@ -32,6 +33,14 @@ from config import (
     UPLOAD_FOLDER as upload_folder,
     UPLOAD_MAX_FILE_SIZE
 )
+from services.test_environment_guard import validate_test_environment
+
+validate_test_environment(
+    database_path=DB_PATH,
+    sqlalchemy_database_uri=SQLALCHEMY_DATABASE_URI,
+    upload_folder=upload_folder,
+)
+
 from extensions import cors, db, jwt
 from services.rate_limit import MENSAGEM_RATE_LIMIT, configurar_limiter
 from utils.senhas import gerar_hash_senha
@@ -266,12 +275,13 @@ app.register_blueprint(configuracao_transportadora_bp)
 with app.app_context():
     db.create_all()
 
-    if USAR_COMPATIBILIDADE_SCHEMA_SQLITE:
-        adicionar_colunas_operacionais()
-        adicionar_colunas_auditoria()
-    else:
-        from services.compatibilidade_schema import adicionar_tipo_evento_banco_existente
-        adicionar_tipo_evento_banco_existente(db.engine)
+    with db.engine.begin() as conexao:
+        if USAR_COMPATIBILIDADE_SCHEMA_SQLITE:
+            adicionar_colunas_operacionais(conexao)
+            adicionar_colunas_auditoria(conexao)
+        else:
+            from services.compatibilidade_schema import adicionar_tipo_evento_banco_existente
+            adicionar_tipo_evento_banco_existente(conexao)
 
     admin_padrao = UsuarioSistema.query.filter_by(
         perfil="administrador",

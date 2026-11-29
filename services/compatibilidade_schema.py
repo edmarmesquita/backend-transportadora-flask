@@ -1,27 +1,38 @@
-from config import DB_PATH as db_path
+from sqlalchemy.exc import SQLAlchemyError
 
 
-def adicionar_tipo_evento_banco_existente(engine):
+class _CursorCompat:
+    """Keep DB-API style fetches while executing through SQLAlchemy."""
+
+    def __init__(self, conexao):
+        self.conexao = conexao
+        self.resultado = None
+
+    def execute(self, sql):
+        self.resultado = self.conexao.exec_driver_sql(sql)
+        return self
+
+    def fetchall(self):
+        return self.resultado.fetchall()
+
+
+def adicionar_tipo_evento_banco_existente(conexao):
     """Evolui bancos SQL já criados, sem classificar registros antigos."""
     from sqlalchemy import inspect, text
 
-    inspetor = inspect(engine)
+    inspetor = inspect(conexao)
     if "historico_rastreamento" not in inspetor.get_table_names():
         return
     colunas = {coluna["name"] for coluna in inspetor.get_columns("historico_rastreamento")}
     if "tipo_evento" not in colunas:
-        with engine.begin() as conexao:
-            conexao.execute(text(
-                "ALTER TABLE historico_rastreamento "
-                "ADD COLUMN tipo_evento VARCHAR(50) NOT NULL DEFAULT 'INTERNO'"
-            ))
+        conexao.execute(text(
+            "ALTER TABLE historico_rastreamento "
+            "ADD COLUMN tipo_evento VARCHAR(50) NOT NULL DEFAULT 'INTERNO'"
+        ))
 
 
-def adicionar_colunas_auditoria():
-    import sqlite3
-
-    conexao = sqlite3.connect(db_path)
-    cursor = conexao.cursor()
+def adicionar_colunas_auditoria(conexao):
+    cursor = _CursorCompat(conexao)
 
     cursor.execute("PRAGMA table_info(log_acao)")
     colunas = [coluna[1] for coluna in cursor.fetchall()]
@@ -42,15 +53,9 @@ def adicionar_colunas_auditoria():
                 f"ADD COLUMN {nome_coluna} {tipo_coluna}"
             )
 
-    conexao.commit()
-    conexao.close()
 
-
-def adicionar_colunas_operacionais():
-    import sqlite3
-
-    conexao = sqlite3.connect(db_path)
-    cursor = conexao.cursor()
+def adicionar_colunas_operacionais(conexao):
+    cursor = _CursorCompat(conexao)
 
     try:
         # ==========================
@@ -251,16 +256,9 @@ def adicionar_colunas_operacionais():
                 "ADD COLUMN codigo TEXT"
             )
 
-        conexao.commit()
-
-    except sqlite3.Error as erro:
-        conexao.rollback()
-
+    except SQLAlchemyError as erro:
         print(
             f"Erro ao atualizar colunas operacionais: {erro}"
         )
 
         raise
-
-    finally:
-        conexao.close()

@@ -1,34 +1,52 @@
 import io
 import json
 import os
-import shutil
 import sqlite3
 import subprocess
 import sys
-import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
+import runpy
+import textwrap
 from unittest.mock import patch
+
+from sqlalchemy.engine import make_url
+from support.isolated_subprocess import run_isolated_python
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
+ISOLATED_CHILD = __name__ == "rotanza_pre_staging_child"
 
 
 class PreStagingGateTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.temp_dir = Path(tempfile.mkdtemp(prefix="transportadora-gate-"))
-        cls.db_path = cls.temp_dir / "database.db"
-        cls.upload_dir = cls.temp_dir / "uploads"
+        cls.temp_dir = Path(os.environ["ROTANZA_TEST_TEMP_ROOT"]).resolve(strict=True)
+        cls.db_path = Path(make_url(os.environ["DATABASE_URL"]).database).resolve()
+        cls.upload_dir = Path(os.environ["UPLOAD_FOLDER"]).resolve()
+        if os.environ.get("APP_ENV") != "test" or os.environ.get("ROTANZA_TEST_MODE") != "1":
+            raise RuntimeError("Staging exige ambiente isolado com guarda ativa.")
+        if os.environ.get("REDIS_URL") != "":
+            raise RuntimeError("REDIS_URL deve estar vazio nos testes isolados.")
+        if cls.db_path.parent != cls.temp_dir or cls.upload_dir.parent != cls.temp_dir:
+            raise RuntimeError("Banco e uploads devem estar na raiz descartável.")
+        from config import DB_PATH, SQLALCHEMY_DATABASE_URI, UPLOAD_FOLDER
+        from services.test_environment_guard import validate_test_environment
+
+        validate_test_environment(
+            os.environ,
+            database_path=DB_PATH,
+            sqlalchemy_database_uri=SQLALCHEMY_DATABASE_URI,
+            upload_folder=UPLOAD_FOLDER,
+        )
+
         os.environ.update({
-            "DATABASE_URL": f"sqlite:///{cls.db_path}",
             "JWT_SECRET_KEY": "pre-staging-gate-secret-0123456789012345",
             "ADMIN_BOOTSTRAP_NOME": "Admin Gate",
             "ADMIN_BOOTSTRAP_USUARIO": "admin-gate",
             "ADMIN_BOOTSTRAP_EMAIL": "admin-gate@example.invalid",
             "ADMIN_BOOTSTRAP_SENHA": "senha-admin-gate",
-            "UPLOAD_FOLDER": str(cls.upload_dir),
             "TRUSTED_PROXY_HOPS": "0",
             "FLASK_DEBUG": "false",
             "CORS_ORIGINS": "https://staging.example.invalid",
@@ -86,7 +104,6 @@ class PreStagingGateTest(unittest.TestCase):
         with cls.app.app_context():
             cls.db.session.remove()
             cls.db.engine.dispose()
-        shutil.rmtree(cls.temp_dir, ignore_errors=True)
         if str(BACKEND_DIR) in sys.path:
             sys.path.remove(str(BACKEND_DIR))
 
@@ -3064,5 +3081,64 @@ class PreStagingGateTest(unittest.TestCase):
             self.assertTrue(self.db_path.exists())
 
 
-if __name__ == "__main__":
+if not ISOLATED_CHILD:
+    # unittest discovery in the parent must never import app.py. The complete
+    # functional suite runs from this same file in a harness-owned subprocess.
+    for _name in tuple(vars(PreStagingGateTest)):
+        if _name.startswith("test_"):
+            delattr(PreStagingGateTest, _name)
+
+    class PreStagingGateSubprocessTest(unittest.TestCase):
+        def test_pre_staging_functional_checks_in_disposable_process(self):
+            preflight = textwrap.dedent("""
+                import os, sys
+                from pathlib import Path
+                from sqlalchemy.engine import make_url
+                from services.test_environment_guard import validate_test_environment
+                root = Path(os.environ["ROTANZA_TEST_TEMP_ROOT"]).resolve(strict=True)
+                database = Path(make_url(os.environ["DATABASE_URL"]).database).resolve()
+                uploads = Path(os.environ["UPLOAD_FOLDER"]).resolve()
+                assert os.environ["APP_ENV"] == "test"
+                assert os.environ["ROTANZA_TEST_MODE"] == "1"
+                assert os.environ["REDIS_URL"] == ""
+                assert database.parent == root and not database.exists()
+                assert uploads.parent == root
+                validate_test_environment(
+                    os.environ, database_path=database,
+                    sqlalchemy_database_uri=os.environ["DATABASE_URL"],
+                    upload_folder=uploads,
+                )
+                assert "app" not in sys.modules
+                print("STAGING_GUARD_PREFLIGHT_OK")
+            """)
+            extras = {
+                "JWT_SECRET_KEY": "pre-staging-gate-secret-0123456789012345",
+                "ADMIN_BOOTSTRAP_NOME": "Admin Gate",
+                "ADMIN_BOOTSTRAP_USUARIO": "admin-gate",
+                "ADMIN_BOOTSTRAP_EMAIL": "admin-gate@example.invalid",
+                "ADMIN_BOOTSTRAP_SENHA": "senha-admin-gate",
+                "TRUSTED_PROXY_HOPS": "0",
+                "FLASK_DEBUG": "false",
+                "CORS_ORIGINS": "https://staging.example.invalid",
+            }
+            result = run_isolated_python(preflight, project_root=BACKEND_DIR, extra_environment=extras)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("STAGING_GUARD_PREFLIGHT_OK", result.stdout)
+
+            suite = textwrap.dedent(f"""
+                import runpy, sys, unittest
+                sys.path.insert(0, {str(BACKEND_DIR / 'tests')!r})
+                namespace = runpy.run_path({str(Path(__file__).resolve())!r}, run_name="rotanza_pre_staging_child")
+                test_case = namespace["PreStagingGateTest"]
+                result = unittest.TextTestRunner(verbosity=2).run(
+                    unittest.defaultTestLoader.loadTestsFromTestCase(test_case)
+                )
+                raise SystemExit(0 if result.wasSuccessful() else 1)
+            """)
+            result = run_isolated_python(suite, project_root=BACKEND_DIR, extra_environment=extras)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("Ran ", result.stderr + result.stdout)
+
+
+if __name__ == "__main__" and ISOLATED_CHILD:
     unittest.main(verbosity=2)
