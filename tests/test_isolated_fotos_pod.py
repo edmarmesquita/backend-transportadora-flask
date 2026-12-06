@@ -31,9 +31,13 @@ class IsolatedFotosPodTests(unittest.TestCase):
             import config
             root=Path(os.environ['ROTANZA_TEST_TEMP_ROOT']).resolve(strict=True)
             uploads=Path(os.environ['UPLOAD_FOLDER']).resolve()
+            pod_uploads=Path(os.environ['POD_UPLOAD_FOLDER']).resolve()
             validate_test_environment(os.environ, database_path=config.DB_PATH,
-                sqlalchemy_database_uri=config.SQLALCHEMY_DATABASE_URI, upload_folder=config.UPLOAD_FOLDER)
+                sqlalchemy_database_uri=config.SQLALCHEMY_DATABASE_URI,
+                upload_folder=config.UPLOAD_FOLDER,
+                pod_upload_folder=config.POD_UPLOAD_FOLDER)
             assert uploads.parent == root and not Path(config.DB_PATH).exists()
+            assert pod_uploads.parent == root and pod_uploads != uploads
             limit=10*1024*1024
             def make(fmt, size=(24,16), exif=None, pnginfo=None):
                 out=io.BytesIO()
@@ -84,7 +88,7 @@ class IsolatedFotosPodTests(unittest.TestCase):
             try: preparar_foto_pod(fs(make('PNG',(900,900)),'x.png'),1000)
             except ErroValidacaoArquivo: pass
             else: raise AssertionError('normalized size limit ignored')
-            folder=diretorio_pod(uploads); prepared,*_=preparar_foto_pod(fs(make('JPEG'),'../escape.jpg'),limit)
+            folder=diretorio_pod(pod_uploads); prepared,*_=preparar_foto_pod(fs(make('JPEG'),'../escape.jpg'),limit)
             name,path,identity=salvar_foto_pod(prepared,folder)
             sentinel=Path(folder)/'sentinel'; sentinel.write_bytes(b'keep')
             moved=Path(path+'.moved'); os.replace(path,moved)

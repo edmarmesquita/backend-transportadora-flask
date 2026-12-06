@@ -33,9 +33,8 @@ def _canonical_path(value, variable_name):
 
 def _is_within(path, parent):
     try:
-        path.relative_to(parent)
-        return True
-    except ValueError:
+        return os.path.commonpath([os.path.normcase(str(path)), os.path.normcase(str(parent))]) == os.path.normcase(str(parent))
+    except (OSError, ValueError):
         return False
 
 
@@ -45,6 +44,7 @@ def validate_test_environment(
     database_path,
     sqlalchemy_database_uri,
     upload_folder,
+    pod_upload_folder=None,
 ):
     """Validate app configuration before initialization can write anything.
 
@@ -67,6 +67,9 @@ def validate_test_environment(
         )
     if not environment.get("UPLOAD_FOLDER", "").strip():
         raise RuntimeError("UPLOAD_FOLDER explícito é obrigatório em modo de teste.")
+
+    if not environment.get("POD_UPLOAD_FOLDER", "").strip():
+        raise RuntimeError("POD_UPLOAD_FOLDER is required in isolated tests.")
 
     temporary_root = _canonical_path(
         temporary_root_value, "ROTANZA_TEST_TEMP_ROOT"
@@ -125,7 +128,14 @@ def validate_test_environment(
         raise RuntimeError(
             "DATABASE_URL, config.DB_PATH e SQLAlchemy apontam para bancos diferentes."
         )
-    if requested_database == temporary_root or requested_database.exists():
+    database_already_initialized_for_worker = (
+        environment.get("ROTANZA_POD_WORKER", "").strip() == "1"
+        and _is_within(requested_database, temporary_root)
+    )
+    if (
+        requested_database == temporary_root
+        or (requested_database.exists() and not database_already_initialized_for_worker)
+    ):
         raise RuntimeError(
             "O arquivo SQLite temporário deve ser novo e ainda não existir."
         )
@@ -141,8 +151,31 @@ def validate_test_environment(
     ):
         raise RuntimeError("UPLOAD_FOLDER deve estar dentro da raiz temporária.")
 
+    configured_pod = _canonical_path(
+        pod_upload_folder or environment["POD_UPLOAD_FOLDER"],
+        "POD_UPLOAD_FOLDER",
+    )
+    environment_pod = _canonical_path(
+        environment["POD_UPLOAD_FOLDER"], "POD_UPLOAD_FOLDER"
+    )
+    if configured_pod != environment_pod:
+        raise RuntimeError("POD_UPLOAD_FOLDER effective path differs from environment.")
+    if configured_pod == temporary_root or not _is_within(
+        configured_pod, temporary_root
+    ):
+        raise RuntimeError("POD_UPLOAD_FOLDER must be inside the temporary root.")
+    static_folder = (Path(__file__).resolve().parents[1] / "static").resolve(strict=False)
+    if (
+        _is_within(configured_pod, configured_upload)
+        or _is_within(configured_upload, configured_pod)
+        or _is_within(configured_pod, static_folder)
+        or _is_within(static_folder, configured_pod)
+    ):
+        raise RuntimeError("POD_UPLOAD_FOLDER must be separate from UPLOAD_FOLDER and static.")
+
     return {
         "temporary_root": temporary_root,
         "database_path": requested_database,
         "upload_folder": configured_upload,
+        "pod_upload_folder": configured_pod,
     }

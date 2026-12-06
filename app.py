@@ -30,6 +30,8 @@ from config import (
     SQLALCHEMY_DATABASE_URI,
     SQLALCHEMY_TRACK_MODIFICATIONS,
     USAR_COMPATIBILIDADE_SCHEMA_SQLITE,
+    POD_UPLOAD_FOLDER as pod_upload_folder,
+    validar_raiz_pod_sem_reparse,
     UPLOAD_FOLDER as upload_folder,
     UPLOAD_MAX_FILE_SIZE
 )
@@ -39,6 +41,7 @@ validate_test_environment(
     database_path=DB_PATH,
     sqlalchemy_database_uri=SQLALCHEMY_DATABASE_URI,
     upload_folder=upload_folder,
+    pod_upload_folder=pod_upload_folder,
 )
 
 from extensions import cors, db, jwt
@@ -53,6 +56,7 @@ app = Flask(
 app.config["JWT_SECRET_KEY"] = JWT_SECRET_KEY
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = JWT_ACCESS_TOKEN_EXPIRES
 app.config["UPLOAD_FOLDER"] = upload_folder
+app.config["POD_UPLOAD_FOLDER"] = pod_upload_folder
 app.config["ALLOWED_EXTENSIONS"] = ALLOWED_EXTENSIONS
 app.config["MAX_CONTENT_LENGTH"] = MAX_CONTENT_LENGTH
 app.config["UPLOAD_MAX_FILE_SIZE"] = UPLOAD_MAX_FILE_SIZE
@@ -76,6 +80,13 @@ if TRUSTED_PROXY_HOPS:
 
 try:
     os.makedirs(upload_folder, exist_ok=True)
+    pod_upload_folder = validar_raiz_pod_sem_reparse(pod_upload_folder)
+    os.makedirs(pod_upload_folder, mode=0o700, exist_ok=True)
+    pod_upload_folder = validar_raiz_pod_sem_reparse(pod_upload_folder)
+    if os.name != "nt":
+        os.chmod(pod_upload_folder, 0o700)
+        if os.stat(pod_upload_folder).st_mode & 0o077:
+            raise OSError("POD_UPLOAD_FOLDER nÃ£o possui modo privado.")
 except OSError as erro:
     raise RuntimeError(
         "Não foi possível criar ou acessar UPLOAD_FOLDER."

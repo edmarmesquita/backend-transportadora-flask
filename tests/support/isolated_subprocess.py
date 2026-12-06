@@ -16,6 +16,8 @@ _ISOLATION_VARIABLES = {
     "ROTANZA_TEST_TEMP_ROOT",
     "REDIS_URL",
     "UPLOAD_FOLDER",
+    "POD_UPLOAD_FOLDER",
+    "ROTANZA_POD_WORKER",
 }
 
 
@@ -33,6 +35,7 @@ def run_isolated_python(code, *, project_root, extra_environment=None):
         root = Path(temporary_root).resolve(strict=True)
         database = root / "database.db"
         upload_folder = root / "uploads"
+        pod_upload_folder = root / "pod-uploads"
         environment = os.environ.copy()
         environment.update(extra_environment)
         environment.update(
@@ -45,6 +48,7 @@ def run_isolated_python(code, *, project_root, extra_environment=None):
                 "ROTANZA_TEST_TEMP_ROOT": str(root),
                 "REDIS_URL": "",
                 "UPLOAD_FOLDER": str(upload_folder),
+                "POD_UPLOAD_FOLDER": str(pod_upload_folder),
             }
         )
         return subprocess.run(

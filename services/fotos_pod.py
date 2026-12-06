@@ -14,6 +14,7 @@ from werkzeug.datastructures import FileStorage
 from werkzeug.utils import secure_filename
 
 from utils.arquivos import ErroValidacaoArquivo
+from config import validar_raiz_pod_sem_reparse
 
 
 EXTENSOES_POD = {"jpg", "jpeg", "png"}
@@ -110,14 +111,15 @@ def preparar_foto_pod(arquivo, limite_bytes, max_pixels=MAX_PIXELS_POD):
     return preparada, nome_original, mime, len(normalizada), hashlib.sha256(normalizada).hexdigest()
 
 
-def diretorio_pod(upload_folder):
-    raiz = os.path.realpath(upload_folder)
-    destino = os.path.realpath(os.path.join(raiz, "pod"))
-    if os.path.commonpath([raiz, destino]) != raiz or destino == raiz:
-        raise ValueError("Diretório POD inválido.")
-    os.makedirs(destino, exist_ok=True)
-    if os.path.islink(os.path.join(raiz, "pod")):
-        raise ValueError("Diretório POD não pode ser symlink.")
+def diretorio_pod(pod_upload_folder):
+    """Ensure the dedicated POD root exists with owner-only POSIX access."""
+    destino = validar_raiz_pod_sem_reparse(pod_upload_folder)
+    os.makedirs(destino, mode=0o700, exist_ok=True)
+    destino = validar_raiz_pod_sem_reparse(destino)
+    if os.name != "nt":
+        os.chmod(destino, 0o700)
+        if os.stat(destino).st_mode & 0o077:
+            raise PermissionError("Diretório POD não possui modo privado.")
     return destino
 
 
@@ -145,10 +147,9 @@ def salvar_foto_pod(arquivo_preparado, diretorio):
     extensao = str(arquivo_preparado.filename or "").rsplit(".", 1)[-1].lower()
     if extensao not in {"jpg", "png"}:
         raise ErroValidacaoArquivo("Extensão normalizada inválida.")
-    pasta = os.path.realpath(diretorio)
     if os.path.islink(diretorio):
         raise ErroValidacaoArquivo("Diretório POD não pode ser symlink.")
-    os.makedirs(pasta, exist_ok=True)
+    pasta = diretorio_pod(diretorio)
     for _ in range(10):
         nome = f"{uuid4().hex}.{extensao}"
         caminho = os.path.abspath(os.path.join(pasta, nome))
@@ -210,6 +211,8 @@ def executar_reserva_pod_sqlite(
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         try:
             status = connection.execute(text(status_sql), status_params).scalar_one_or_none()
+            if status is None:
+                raise LookupError("Viagem não autorizada para reserva POD.")
             if not status:
                 raise ValueError("Status da viagem não permite anexar POD.")
             total = connection.execute(text(contagem_sql), contagem_params).scalar_one()
