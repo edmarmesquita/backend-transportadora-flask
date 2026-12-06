@@ -354,7 +354,8 @@ class IsolatedPodRouteTests(unittest.TestCase):
             real_popen=subprocess.Popen
             with patch('subprocess.Popen') as spawn:
                 def spawn_process(*args,**kwargs):
-                    kwargs['creationflags']=subprocess.CREATE_NO_WINDOW
+                    if hasattr(subprocess,'CREATE_NO_WINDOW'):
+                        kwargs['creationflags']=subprocess.CREATE_NO_WINDOW
                     return real_popen(*args,**kwargs)
                 spawn.side_effect=spawn_process
                 with ThreadPoolExecutor(max_workers=8) as pool:
