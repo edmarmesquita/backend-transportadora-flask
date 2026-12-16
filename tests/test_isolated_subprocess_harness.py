@@ -21,6 +21,7 @@ class IsolatedSubprocessHarnessTests(unittest.TestCase):
             "'root': os.environ['ROTANZA_TEST_TEMP_ROOT'], "
             "'database_url': os.environ['DATABASE_URL'], "
             "'upload_folder': os.environ['UPLOAD_FOLDER'], "
+            "'pod_upload_folder': os.environ['POD_UPLOAD_FOLDER'], "
             "'test_mode': os.environ['ROTANZA_TEST_MODE'], "
             "'app_env': os.environ['APP_ENV'], "
             "'redis_url': os.environ['REDIS_URL'], "
@@ -35,6 +36,7 @@ class IsolatedSubprocessHarnessTests(unittest.TestCase):
         root = Path(observed["root"]).resolve(strict=False)
         database = Path(make_url(observed["database_url"]).database)
         upload_folder = Path(observed["upload_folder"])
+        pod_upload_folder = Path(observed["pod_upload_folder"])
 
         self.assertEqual(observed["test_mode"], "1")
         self.assertEqual(observed["app_env"], "test")
@@ -44,6 +46,8 @@ class IsolatedSubprocessHarnessTests(unittest.TestCase):
         self.assertFalse(observed["database_exists"])
         self.assertEqual(upload_folder.resolve(), root / "uploads")
         self.assertTrue(upload_folder.is_relative_to(root))
+        self.assertEqual(pod_upload_folder.resolve(), root / "pod-uploads")
+        self.assertTrue(pod_upload_folder.is_relative_to(root))
         self.assertFalse(root.exists(), "TemporaryDirectory não foi limpo")
 
     def test_protected_environment_variables_cannot_be_overridden(self):
@@ -54,6 +58,7 @@ class IsolatedSubprocessHarnessTests(unittest.TestCase):
             "ROTANZA_TEST_TEMP_ROOT",
             "REDIS_URL",
             "UPLOAD_FOLDER",
+            "POD_UPLOAD_FOLDER",
         )
         for name in protected:
             with self.subTest(variable=name):

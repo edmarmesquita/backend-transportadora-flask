@@ -1,4 +1,6 @@
 import os
+import stat
+import ntpath
 from datetime import timedelta
 
 from sqlalchemy.engine import make_url
@@ -155,6 +157,52 @@ ADMIN_BOOTSTRAP_SENHA = os.environ.get(
 ).strip()
 
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
+
+
+def _caminho_canonico(path):
+    """Canonical path with platform-aware case normalization and link resolution."""
+    return os.path.normcase(os.path.realpath(os.path.abspath(path)))
+
+
+def _esta_contido(path, parent):
+    """Return whether path is inside parent, including Windows case rules."""
+    try:
+        return os.path.commonpath([_caminho_canonico(path), _caminho_canonico(parent)]) == _caminho_canonico(parent)
+    except (OSError, ValueError):
+        return False
+
+
+def _validar_caminho_sem_reparse_point(path):
+    """Fail closed if any existing component is a symlink/junction/reparse point."""
+    caminho = os.path.abspath(path)
+    atual = os.path.splitdrive(caminho)[0] + os.sep
+    relativo = caminho[len(atual):] if caminho.startswith(atual) else caminho
+    cursor = atual
+    for componente in relativo.split(os.sep):
+        if not componente:
+            continue
+        cursor = os.path.join(cursor, componente)
+        try:
+            info = os.lstat(cursor)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400):
+            raise RuntimeError("POD_UPLOAD_FOLDER não pode atravessar symlinks ou pontos de reanálise.")
+
+
+def _validar_pod_abaixo_localappdata(pod_path, localappdata, path_module=ntpath):
+    """Apply the Windows private-root rule using Windows path semantics."""
+    pod = path_module.normcase(path_module.realpath(path_module.abspath(pod_path)))
+    base = path_module.normcase(path_module.realpath(path_module.abspath(localappdata)))
+    try:
+        comum = path_module.commonpath([pod, base])
+    except (OSError, ValueError) as erro:
+        raise RuntimeError("POD_UPLOAD_FOLDER deve estar sob LOCALAPPDATA.") from erro
+    if comum != base or pod == base:
+        raise RuntimeError("POD_UPLOAD_FOLDER deve estar estritamente sob LOCALAPPDATA.")
+    return True
+
+
 DB_PATH_LOCAL = os.path.join(BASE_DIR, "database.db")
 _database_url_ambiente = os.environ.get("DATABASE_URL", "").strip()
 
@@ -188,6 +236,74 @@ if _upload_folder_ambiente:
     )
 else:
     UPLOAD_FOLDER = os.path.join(BASE_DIR, "static", "uploads")
+
+_pod_upload_folder_ambiente = os.environ.get("POD_UPLOAD_FOLDER", "").strip()
+if _pod_upload_folder_ambiente:
+    POD_UPLOAD_FOLDER = os.path.abspath(
+        os.path.expanduser(_pod_upload_folder_ambiente)
+    )
+elif os.name == "nt":
+    _pod_private_base = os.environ.get(
+        "LOCALAPPDATA",
+        os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+    )
+    POD_UPLOAD_FOLDER = os.path.join(
+        _pod_private_base, "Rotanza", "POD"
+    )
+else:
+    _pod_private_base = os.environ.get(
+        "XDG_DATA_HOME",
+        os.path.join(os.path.expanduser("~"), ".local", "share"),
+    )
+    POD_UPLOAD_FOLDER = os.path.join(
+        _pod_private_base, "rotanza", "pod"
+    )
+
+POD_UPLOAD_FOLDER = os.path.abspath(POD_UPLOAD_FOLDER)
+_validar_caminho_sem_reparse_point(POD_UPLOAD_FOLDER)
+POD_UPLOAD_FOLDER = os.path.realpath(POD_UPLOAD_FOLDER)
+_pod_forbidden_paths = (
+    os.path.abspath(os.path.join(BASE_DIR, "static")),
+    os.path.abspath(UPLOAD_FOLDER),
+    os.path.abspath(BASE_DIR),
+)
+for _pod_forbidden_path in _pod_forbidden_paths:
+    if _esta_contido(POD_UPLOAD_FOLDER, _pod_forbidden_path) or _esta_contido(
+        _pod_forbidden_path, POD_UPLOAD_FOLDER
+    ):
+        raise RuntimeError(
+            "POD_UPLOAD_FOLDER deve ser privado e separado de static, "
+            "UPLOAD_FOLDER e do diretÃ³rio do aplicativo."
+        )
+
+if os.name == "nt" and APP_ENV != "test":
+    _pod_windows_private_base = os.path.abspath(
+        os.environ.get(
+            "LOCALAPPDATA",
+            os.path.join(os.path.expanduser("~"), "AppData", "Local"),
+        )
+    )
+    _validar_caminho_sem_reparse_point(_pod_windows_private_base)
+    _pod_windows_private_base = os.path.realpath(_pod_windows_private_base)
+    _validar_pod_abaixo_localappdata(
+        POD_UPLOAD_FOLDER, _pod_windows_private_base
+    )
+
+
+def validar_raiz_pod_sem_reparse(path):
+    """Recheck every existing component before creating or using the POD root."""
+    _validar_caminho_sem_reparse_point(path)
+    destino = os.path.realpath(os.path.abspath(path))
+    for proibido in (
+        os.path.join(BASE_DIR, "static"),
+        UPLOAD_FOLDER,
+        BASE_DIR,
+    ):
+        if _esta_contido(destino, proibido) or _esta_contido(proibido, destino):
+            raise RuntimeError("POD_UPLOAD_FOLDER sobrepõe diretório público ou do aplicativo.")
+    if os.name == "nt" and APP_ENV != "test":
+        _validar_pod_abaixo_localappdata(destino, _pod_windows_private_base)
+    return destino
 
 ALLOWED_EXTENSIONS = {"png", "jpg", "jpeg", "pdf"}
 UPLOAD_MAX_FILE_SIZE = 10 * 1024 * 1024

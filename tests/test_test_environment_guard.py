@@ -15,6 +15,7 @@ class TestEnvironmentGuardTests(unittest.TestCase):
         self.root = Path(self.temporary_directory.name).resolve(strict=True)
         self.database = self.root / "temporary.sqlite"
         self.uploads = self.root / "uploads"
+        self.pod_uploads = self.root / "pod-uploads"
         self.database_url = URL.create(
             "sqlite", database=str(self.database)
         ).render_as_string(hide_password=False)
@@ -24,6 +25,7 @@ class TestEnvironmentGuardTests(unittest.TestCase):
             "ROTANZA_TEST_TEMP_ROOT": str(self.root),
             "DATABASE_URL": self.database_url,
             "UPLOAD_FOLDER": str(self.uploads),
+            "POD_UPLOAD_FOLDER": str(self.pod_uploads),
         }
 
     def tearDown(self):
@@ -38,14 +40,19 @@ class TestEnvironmentGuardTests(unittest.TestCase):
                 "sqlalchemy_database_uri", self.database_url
             ),
             upload_folder=overrides.pop("upload_folder", self.uploads),
+            pod_upload_folder=overrides.pop(
+                "pod_upload_folder", self.pod_uploads
+            ),
         )
 
     def test_accepts_new_database_and_upload_paths_inside_temp_root(self):
         result = self.validate()
         self.assertEqual(result["database_path"], self.database)
         self.assertEqual(result["upload_folder"], self.uploads)
+        self.assertEqual(result["pod_upload_folder"], self.pod_uploads)
         self.assertFalse(self.database.exists())
         self.assertFalse(self.uploads.exists())
+        self.assertFalse(self.pod_uploads.exists())
 
     def test_production_mode_is_no_op(self):
         result = validate_test_environment(
@@ -117,6 +124,64 @@ class TestEnvironmentGuardTests(unittest.TestCase):
                 environment={"DATABASE_URL": escaped_url},
                 sqlalchemy_database_uri=escaped_url,
                 database_path=escaped_database,
+            )
+
+    def test_path_comparison_uses_windows_case_rules(self):
+        from config import _esta_contido, _caminho_canonico
+        from unittest.mock import patch
+
+        with patch("config.os.name", "nt"):
+            with patch("config.os.path.realpath", side_effect=lambda value: value):
+                with patch("config.os.path.abspath", side_effect=lambda value: value):
+                    self.assertEqual(
+                        _caminho_canonico("C:\\Users\\ALICE\\AppData\\Local"),
+                        "c:\\users\\alice\\appdata\\local",
+                    )
+            self.assertTrue(_esta_contido("C:\\Users\\ALICE\\AppData\\Local\\Rotanza\\POD", "c:\\users\\alice\\appdata\\local"))
+            self.assertFalse(_esta_contido("C:\\Users\\Alice\\AppData\\Locality\\POD", "C:\\Users\\Alice\\AppData\\Local"))
+
+    def test_windows_private_root_must_be_strictly_below_localappdata(self):
+        import ntpath
+        from config import _validar_pod_abaixo_localappdata
+
+        local = "C:\\Users\\Alice\\AppData\\Local"
+        with self.assertRaisesRegex(RuntimeError, "estritamente sob LOCALAPPDATA"):
+            _validar_pod_abaixo_localappdata(local, local, ntpath)
+        self.assertTrue(
+            _validar_pod_abaixo_localappdata(
+                local + "\\Rotanza\\POD", local, ntpath
+            )
+        )
+        self.assertTrue(
+            _validar_pod_abaixo_localappdata(
+                "c:\\users\\ALICE\\appdata\\LOCAL\\Rotanza\\POD",
+                local,
+                ntpath,
+            )
+        )
+        with self.assertRaises(RuntimeError):
+            _validar_pod_abaixo_localappdata(
+                "C:\\Users\\Alice\\AppData\\Locality\\POD", local, ntpath
+            )
+
+    def test_rejects_pod_path_overlapping_upload_or_static(self):
+        overlapping = self.root / "uploads" / "pod"
+        with self.assertRaisesRegex(RuntimeError, "separate from UPLOAD_FOLDER"):
+            self.validate(
+                environment={"POD_UPLOAD_FOLDER": str(overlapping)},
+                pod_upload_folder=overlapping,
+            )
+
+    def test_rejects_pod_symlink_when_supported(self):
+        link = self.root / "pod-link"
+        try:
+            link.symlink_to(self.root / "pod-uploads", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink indisponível neste ambiente")
+        with self.assertRaisesRegex(RuntimeError, "dentro da raiz temporária"):
+            self.validate(
+                environment={"POD_UPLOAD_FOLDER": str(link)},
+                pod_upload_folder=link,
             )
 
 

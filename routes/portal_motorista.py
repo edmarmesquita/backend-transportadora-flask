@@ -23,6 +23,13 @@ from services.historicos import registrar_historico
 from services.inicio_viagem import registrar_dados_inicio_execucao
 from services.auditoria import registrar_log
 from services.rate_limit import verificar_limite
+from services.fotos_pod import (
+    diretorio_pod,
+    executar_reserva_pod_sqlite,
+    limpar_arquivos_criados,
+    preparar_foto_pod,
+    salvar_foto_pod,
+)
 from services.recursos import (
     recalcular_disponibilidade_motorista,
     recalcular_status_veiculo,
@@ -528,7 +535,9 @@ def api_upload_arquivo_comprovante_motorista(id):
 
         registro = ArquivoComprovanteViagem(
             viagem_id=viagem.id,
-            nome_arquivo=nome_final
+            nome_arquivo=nome_final,
+            tipo_arquivo=ArquivoComprovanteViagem.TIPO_OPERACIONAL,
+            visibilidade=ArquivoComprovanteViagem.VISIBILIDADE_INTERNO,
         )
 
         historico = HistoricoViagem(
@@ -575,6 +584,147 @@ def api_upload_arquivo_comprovante_motorista(id):
         return jsonify({
             "erro": "Não foi possível enviar o arquivo."
         }), 500
+
+
+@portal_motorista_bp.route(
+    "/api/motorista/minhas-viagens/<int:viagem_id>/pod/fotos",
+    methods=["POST"],
+)
+@jwt_required()
+def api_upload_foto_pod_motorista(viagem_id):
+    usuario_id = int(get_jwt_identity())
+    resposta_limite = verificar_limite([
+        (f"upload-pod:usuario:{usuario_id}", 10, 60)
+    ])
+    if resposta_limite:
+        return resposta_limite
+
+    usuario = db.session.get(UsuarioSistema, usuario_id)
+    if not usuario or not usuario.ativo:
+        return jsonify({"erro": "Usuário não autorizado."}), 401
+    if str(usuario.perfil).strip().lower() != "motorista":
+        return jsonify({"erro": "Acesso permitido somente para motoristas."}), 403
+
+    motorista = Motorista.query.filter_by(
+        usuario_sistema_id=usuario.id
+    ).first()
+    if not motorista:
+        return jsonify({"erro": "O usuário não está vinculado a um motorista."}), 404
+    if str(motorista.status).strip().lower() == "inativo":
+        return jsonify({"erro": "Este motorista está inativo."}), 403
+
+    viagem = Viagem.query.filter_by(
+        id=viagem_id,
+        motorista_id=motorista.id,
+    ).first()
+    if not viagem:
+        return jsonify({
+            "erro": "Viagem não encontrada ou não pertence a este motorista."
+        }), 404
+    if viagem.status != "Saiu para entrega":
+        return jsonify({
+            "erro": "Fotos POD só podem ser enviadas durante a entrega."
+        }), 409
+
+    if "tipo_arquivo" in request.form or "visibilidade" in request.form:
+        return jsonify({
+            "erro": "A classificação do arquivo é definida pelo servidor."
+        }), 400
+    arquivos = request.files.getlist("arquivo")
+    if len(arquivos) != 1 or len(request.files) != 1:
+        return jsonify({"erro": "Envie exatamente um arquivo no campo arquivo."}), 400
+    arquivo = arquivos[0]
+    if not arquivo or not arquivo.filename:
+        return jsonify({"erro": "Nenhum arquivo enviado."}), 400
+
+    caminho_criado = None
+    identidade = None
+    try:
+        preparado, _, _, _, _ = preparar_foto_pod(
+            arquivo,
+            current_app.config["UPLOAD_MAX_FILE_SIZE"],
+        )
+        diretorio = diretorio_pod(current_app.config["POD_UPLOAD_FOLDER"])
+        nome_arquivo, caminho_criado, identidade = salvar_foto_pod(
+            preparado, diretorio
+        )
+
+        inserido = executar_reserva_pod_sqlite(
+            db.engine,
+            status_sql=(
+                "SELECT CASE WHEN v.status = 'Saiu para entrega' THEN 1 ELSE 0 END "
+                "FROM viagem AS v "
+                "JOIN motorista AS m ON m.id = v.motorista_id "
+                "JOIN usuario_sistema AS u ON u.id = m.usuario_sistema_id "
+                "WHERE v.id = :viagem_id "
+                "AND v.motorista_id = :motorista_id "
+                "AND lower(trim(coalesce(m.status, ''))) <> 'inativo' "
+                "AND u.ativo = 1 "
+                "AND lower(trim(u.perfil)) = 'motorista'"
+            ),
+            status_params={
+                "viagem_id": viagem_id,
+                "motorista_id": motorista.id,
+            },
+            contagem_sql=(
+                "SELECT count(*) FROM arquivo_comprovante_viagem "
+                "WHERE viagem_id = :viagem_id "
+                "AND tipo_arquivo = 'POD_ENTREGA'"
+            ),
+            contagem_params={"viagem_id": viagem_id},
+            insercao_sql=(
+                "INSERT INTO arquivo_comprovante_viagem "
+                "(viagem_id, nome_arquivo, tipo_arquivo, visibilidade, data_upload) "
+                "VALUES (:viagem_id, :nome_arquivo, 'POD_ENTREGA', 'CLIENTE', :data_upload)"
+            ),
+            insercao_params={
+                "viagem_id": viagem_id,
+                "nome_arquivo": nome_arquivo,
+                "data_upload": datetime.utcnow(),
+            },
+            maximo=5,
+        )
+        if not inserido:
+            limpar_arquivos_criados(((caminho_criado, identidade),))
+            return jsonify({"erro": "Esta viagem já possui o máximo de cinco fotos POD."}), 409
+    except LookupError:
+        if caminho_criado:
+            try:
+                limpar_arquivos_criados(((caminho_criado, identidade),))
+            except Exception:
+                current_app.logger.exception(
+                    "Falha ao compensar arquivo POD; reconciliação necessária."
+                )
+                return jsonify({"erro": "Não foi possível concluir o envio."}), 500
+        return jsonify({
+            "erro": "Viagem não encontrada ou não pertence a este motorista."
+        }), 404
+    except ValueError:
+        if caminho_criado:
+            try:
+                limpar_arquivos_criados(((caminho_criado, identidade),))
+            except Exception:
+                current_app.logger.exception(
+                    "Falha ao compensar arquivo POD; reconciliação necessária."
+                )
+                return jsonify({"erro": "Não foi possível concluir o envio."}), 500
+        return jsonify({
+            "erro": "A viagem não está mais no status permitido para fotos POD."
+        }), 409
+    except ErroValidacaoArquivo as erro:
+        return jsonify({"erro": erro.mensagem}), erro.status_code
+    except Exception:
+        if caminho_criado:
+            try:
+                limpar_arquivos_criados(((caminho_criado, identidade),))
+            except Exception:
+                current_app.logger.exception(
+                    "Falha ao compensar arquivo POD; reconciliação necessária."
+                )
+        current_app.logger.exception("Não foi possível salvar a foto POD.")
+        return jsonify({"erro": "Não foi possível enviar a foto POD."}), 500
+
+    return jsonify({"mensagem": "Foto POD enviada com sucesso."}), 201
 
 
 @portal_motorista_bp.route(

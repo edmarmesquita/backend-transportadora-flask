@@ -68,9 +68,12 @@ class IsolatedAppInitializationTests(unittest.TestCase):
                 engine_db = Path(engine_url.database).resolve()
                 config_db = Path(config.DB_PATH).resolve()
                 uploads = Path(app.app.config["UPLOAD_FOLDER"]).resolve()
+                pod_uploads = Path(app.app.config["POD_UPLOAD_FOLDER"]).resolve()
                 assert engine_db == config_db
                 assert engine_db.is_relative_to(root)
                 assert uploads.is_relative_to(root)
+                assert pod_uploads.is_relative_to(root)
+                assert pod_uploads != uploads
 
                 with app.db.engine.connect() as conn:
                     db_file = Path(

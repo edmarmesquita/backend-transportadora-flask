@@ -75,13 +75,15 @@ from services.test_environment_guard import validate_test_environment
 root = Path(os.environ["ROTANZA_TEST_TEMP_ROOT"]).resolve(strict=True)
 database = Path(make_url(os.environ["DATABASE_URL"]).database).resolve()
 uploads = Path(os.environ["UPLOAD_FOLDER"]).resolve()
+pod_uploads = Path(os.environ["POD_UPLOAD_FOLDER"]).resolve()
 assert os.environ["APP_ENV"] == "test"
 assert os.environ["ROTANZA_TEST_MODE"] == "1"
 assert os.environ["REDIS_URL"] == ""
 assert database.parent == root and not database.exists()
-assert uploads.parent == root
+assert uploads.parent == root and pod_uploads.parent == root
 validate_test_environment(os.environ, database_path=database,
-    sqlalchemy_database_uri=os.environ["DATABASE_URL"], upload_folder=uploads)
+    sqlalchemy_database_uri=os.environ["DATABASE_URL"], upload_folder=uploads,
+    pod_upload_folder=pod_uploads)
 assert "app" not in sys.modules
 print("STAGING_GUARD_PREFLIGHT_OK")
 """
@@ -99,8 +101,9 @@ print("STAGING_GUARD_PREFLIGHT_OK")
         "    engine_database=Path(make_url(app.db.engine.url).database).resolve()\n"
         "    config_database=Path(config.DB_PATH).resolve()\n"
         "    uploads=Path(app.app.config['UPLOAD_FOLDER']).resolve()\n"
+            "    pod_uploads=Path(app.app.config['POD_UPLOAD_FOLDER']).resolve()\n"
         "    assert engine_database==config_database and engine_database.parent==root\n"
-        "    assert uploads.parent==root\n"
+            "    assert uploads.parent==root and pod_uploads.parent==root\n"
         "print('STAGING_APP_IMPORT_ISOLATED_OK')",
         project_root=ROOT,
         extra_environment=required,

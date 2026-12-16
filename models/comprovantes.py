@@ -39,6 +39,12 @@ class ComprovanteEntrega(db.Model):
 
 
 class ArquivoComprovanteViagem(db.Model):
+    TIPO_POD_ENTREGA = "POD_ENTREGA"
+    TIPO_OPERACIONAL = "OPERACIONAL"
+    TIPO_LEGADO = "LEGADO"
+    VISIBILIDADE_INTERNO = "INTERNO"
+    VISIBILIDADE_CLIENTE = "CLIENTE"
+
     id = db.Column(db.Integer, primary_key=True)
 
     viagem_id = db.Column(
@@ -48,6 +54,19 @@ class ArquivoComprovanteViagem(db.Model):
     )
 
     nome_arquivo = db.Column(db.String(255), nullable=False)
+
+    # Defaults aplicados pelo ORM mantêm novos arquivos genéricos internos.
+    # Nulos/valores desconhecidos continuam inelegíveis para clientes.
+    tipo_arquivo = db.Column(
+        db.String(30),
+        nullable=True,
+        default=TIPO_OPERACIONAL,
+    )
+    visibilidade = db.Column(
+        db.String(20),
+        nullable=True,
+        default=VISIBILIDADE_INTERNO,
+    )
 
     data_upload = db.Column(
         db.DateTime,
